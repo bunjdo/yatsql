@@ -1,69 +1,97 @@
 mod cli;
-mod parser;
-mod sql_dialect;
-mod query_builder;
-mod io;
-mod utils;
+mod engines;
+mod error;
+mod parsers;
+mod query;
+mod types;
 
-use cli::build_cli;
-use env_logger;
-use env_logger::Env;
-use clap::ArgMatches;
-use crate::io::error::IoError;
-use crate::io::traits::BUFFER_SIZE;
-use crate::sql_dialect::YatSqlDialect;
-use crate::parser::parse_sql;
-use crate::query_builder::executor::Builder;
+use clap::Parser;
+use crate::cli::Cli;
+use crate::query::{build_query_pipeline, parse_sql_to_plan};
 
-fn run(matches: &ArgMatches) -> anyhow::Result<()> {
-    let input = matches.get_one::<String>("input");
-    if !input.is_none() {
-        log::info!("Input: '{}'", input.unwrap());
+fn main() -> anyhow::Result<()> {
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("warn"),
+    )
+    .init();
+
+    let cli = Cli::parse();
+
+    log::info!("Query: {}", cli.query);
+    log::info!("Memory limit: {} MB", cli.memory_limit);
+
+    let plan = parse_sql_to_plan(&cli.query)?;
+    let mut engine = build_query_pipeline(plan)?;
+
+    let has_into = query_has_into(&cli.query);
+    let mut header_printed = false;
+
+    loop {
+        let row_ptr: *const types::RowSlice;
+        let buffer_len: usize;
+        {
+            row_ptr = match engine.next_row() {
+                Ok(row) => row as *const types::RowSlice,
+                Err(crate::error::YatSqlError::EndOfFile) => break,
+                Err(error) => {
+                    eprintln!("Error: {}", error);
+                    std::process::exit(1);
+                }
+            };
+            buffer_len = engine.buffer().len();
+        }
+        let row = unsafe { &*row_ptr };
+        let buffer = unsafe { std::slice::from_raw_parts(engine.buffer().as_ptr(), buffer_len) };
+        let row_data: Vec<String> = row
+            .iter()
+            .map(|range| {
+                let end = range.end.min(buffer.len());
+                let start = range.start.min(end);
+                String::from_utf8_lossy(&buffer[start..end]).to_string()
+            })
+            .collect();
+
+        if !has_into {
+            if !header_printed {
+                print_header(engine.header());
+                header_printed = true;
+            }
+            println!("{}", row_data.join("\t"));
+        }
     }
 
-    let sql = "\
-        SELECT a, b \
-        INTO testdata/output.csv \
-        FROM testdata/test_table.csv \
-        USE INDEX (a,b) \
-        WHERE a > b;\
-    ";
-
-    let dialect = YatSqlDialect {};
-    let _result = parse_sql(&dialect, sql)?;
-
-    for statement in _result {
-        let mut executor = statement.build()?;
-
-        loop {
-            let mut buffer = vec![0u8; BUFFER_SIZE];
-            let line = executor.next_line(&mut buffer);
-            match line {
-                Ok(range) => {
-                    let line_data = &buffer[range];
-                    let line_str = String::from_utf8_lossy(line_data);
-                    println!("{}", line_str);
-                }
-                Err(e) => {
-                    if let IoError::EndOfFile = e {
-                        break;
-                    } else {
-                        return Err(anyhow::anyhow!("{}", e));
-                    }
-                }
-            }
+    if has_into {
+        if let Some(path) = extract_output_path_from_sql(&cli.query) {
+            eprintln!("Output written to {}", path);
         }
     }
 
     Ok(())
 }
 
-fn main() -> anyhow::Result<()> {
-    // RUST_LOG can override this value
-    // TODO: change to YATSQL_LOG
-    env_logger::Builder::from_env(Env::default().default_filter_or("debug")).init();
+fn print_header(header: &[Vec<u8>]) {
+    let names: Vec<&str> = header
+        .iter()
+        .map(|col| std::str::from_utf8(col).unwrap_or("<invalid>"))
+        .collect();
+    println!("{}", names.join("\t"));
+}
 
-    let matches = build_cli().get_matches();
-    let _ = run(&matches)?;
-    Ok(())
+fn query_has_into(sql: &str) -> bool {
+    sql.to_uppercase().contains("INTO ")
+}
+
+fn extract_output_path_from_sql(sql: &str) -> Option<String> {
+    let upper = sql.to_uppercase();
+    let into_pos = upper.find("INTO ")?;
+    let after_into = &sql[into_pos + 5..].trim();
+    let path: String = after_into
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != ';')
+        .collect();
+    if path.is_empty() {
+        None
+    } else {
+        Some(path)
+    }
 }

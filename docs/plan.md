@@ -1,6 +1,6 @@
 Yatsql - cli tool for querying files using SQL syntax.
 
-currently supported file types: CSV, TSV, JSONL (json lines)
+currently supported file types: CSV, TSV
 should be easily extendable for more file formats (including binary ones) in future
 
 Architecture:
@@ -47,14 +47,8 @@ Implementation requirements:
         - the behavior in case of multiple files with the same name but different paths is undefined, but should be
           avoided
         - unqualified column reference allowed when there's only one table
-- JSONL handling:
-    - JSONL is a file type that consists of zero or more lines, each line is a valid JSON object
-    - dot notation should be supported for accessing nested fields in JSON objects
-    - for accessing nested arrays, the `[]` notation should be supported, e.g. `myfile.column1[0].column2` should return
-      a value of `column2` from first objects in the array `column1`
 - NULL handling:
     - Empty fields should be treated as empty strings, not NULLs
-    - Missing values (should only be possible in JSONL) should be treated as NULLs
     - in arithmetics operations, empty strings should be treated as NULLs
 - Error handling:
     - if a file is not found, the program should return an error and exit
@@ -75,8 +69,6 @@ Implementation requirements:
     - for CSV and TSV, all data is represented as strings, so the program should treat all data as strings
         - but, if a column is used in an arithmetic operation, the program should try to parse the values in that column
           as numbers (integers or floats) and treat them as such
-    - JSONL files can have more complex data types, so the program should be able to handle nested objects and arrays,
-      as well as different data types (strings, numbers, booleans, nulls)
     - whenever different data types are encountered in a column, the program should try to coerce them into a common
       type
     - manual CAST operations should be supported to help resolving ambiguities
