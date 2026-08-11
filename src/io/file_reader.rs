@@ -48,7 +48,6 @@ impl LineReader for FileReader {
 impl FileReader {
     pub fn open(path: &str) -> Result<Self, IoError> {
         let file = File::open(&path).map_err(IoError::from)?;
-        let file_size = file.metadata()?.len();
         Ok(FileReader {
             file,
             file_offset: 0,
